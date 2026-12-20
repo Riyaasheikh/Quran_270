@@ -9,3 +9,9 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+
+backend/vendor/
+backend/storage/logs/
+frontend/dist/
+
+backend/public/images/quran_page/

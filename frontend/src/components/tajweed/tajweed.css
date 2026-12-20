@@ -1,0 +1,42 @@
+/* Tajweed rule colours (same classes Quran.com puts in text_uthmani_tajweed) */
+.tj tajweed.ham_wasl,
+.tj tajweed.slnt,
+.tj tajweed.laam_shamsiyah,
+.tj-c-silent            { color: #9a9a9a; }
+
+.tj tajweed.madda_normal,
+.tj-c-madd-normal       { color: #4d7cff; }
+.tj tajweed.madda_permissible,
+.tj-c-madd-permissible  { color: #6a78ff; }
+.tj tajweed.madda_necessary,
+.tj-c-madd-necessary    { color: #7b86ff; }
+.tj tajweed.madda_obligatory,
+.tj-c-madd-obligatory   { color: #4f6ee0; }
+
+.tj tajweed.qalqalah,
+.tj-c-qalqalah          { color: #e5383b; }
+.tj tajweed.ghunnah,
+.tj-c-ghunnah           { color: #ff7e1e; }
+.tj tajweed.ikhfa,
+.tj-c-ikhfa             { color: #b45ad1; }
+.tj tajweed.ikhfa_shafawi,
+.tj-c-ikhfa-shafawi     { color: #e03cc4; }
+.tj tajweed.iqlab,
+.tj-c-iqlab             { color: #26bffd; }
+.tj tajweed.idgham_ghunnah,
+.tj-c-idgham-ghunnah    { color: #1fb58f; }
+.tj tajweed.idgham_wo_ghunnah,
+.tj tajweed.idgham_shafawi,
+.tj-c-idgham            { color: #4fc01c; }
+.tj tajweed.idgham_mutajanisayn,
+.tj tajweed.idgham_mutaqaribayn { color: #b0b0b0; }
+
+.tj-dot {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 9999px;
+  background: currentColor;
+}
+
+.tj-c-makhraj { color: #8a6d3b; }
