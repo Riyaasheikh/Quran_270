@@ -24,6 +24,7 @@ import {
   RiCompass3Line,
   RiMore2Fill,
   RiUserStarLine,
+  RiMicLine,
   RiBookOpenLine,
   RiMoonClearLine,
   RiMapPinLine,
@@ -39,51 +40,22 @@ import SearchModal from "../../ui/SearchModal";
 import MenuSidebar from "../../ui/MenuSidebar";
 
 const PRIMARY_NAV_ITEMS = [
-  { key: "nav.quran", label: "Quran", path: "/quran" },
-  { key: "nav.quranExplorer", label: "Quran Explorer", path: "/quran-explorer" },
-  { key: "nav.hadith", label: "Hadith", path: "/hadith" },
-  { key: "nav.prayerTimes", label: "Prayer Times", path: "/prayer-times" },
-  { key: "nav.supplications", label: "Supplications", path: "/supplications" },
+  { key: "menu.quran", label: "Quran", path: "/quran" },
+  { key: "menu.quranExplorer", label: "Quran Explorer", path: "/quran-explorer" },
+  { key: "menu.hadith", label: "Hadith", path: "/hadith" },
+  { key: "menu.prayerTimes", label: "Prayer Times", path: "/prayer-times" },
+  { key: "menu.supplications", label: "Supplications", path: "/supplications" },
 ];
 
 const MORE_NAV_ITEMS = [
-  {
-    key: "nav.fasting",
-    label: "Fasting",
-    path: "/fasting",
-    icon: RiMoonClearLine,
-  },
-  {
-    key: "mosques.finder",
-    label: "Mosque Finder",
-    path: "/mosques",
-    icon: RiMapPinLine,
-  },
-  {
-    key: "nav.zakat",
-    label: "Zakat Calculator",
-    path: "/zakat",
-    icon: RiCalculatorLine,
-  },
-  // {
-  //   key: "nav.prophets",
-  //   label: "Prophets Directory",
-  //   path: "/prophets",
-  //   icon: RiUserStarLine,
-  // },
-  {
-    key: "nav.bookmarks",
-    label: "Bookmarks",
-    path: "/bookmarks",
-    icon: RiBookmarkLine,
-  },
-  {
-    key: "nav.about",
-    label: "About Us",
-    path: "/about",
-    icon: RiBookOpenLine,
-  },
+  { key: "menu.fasting", label: "Fasting", path: "/fasting", icon: RiMoonClearLine },
+  { key: "menu.mosqueFinder", label: "Mosque Finder", path: "/mosques", icon: RiMapPinLine },
+  { key: "menu.zakatCalculator", label: "Zakat Calculator", path: "/zakat", icon: RiCalculatorLine },
+  { key: "menu.tajweedPractice", label: "Tajweed Practice", path: "/tajweed", icon: RiMicLine },
+  { key: "nav.bookmarks", label: "Bookmarks", path: "/bookmarks", icon: RiBookmarkLine },
+  { key: "nav.about", label: "About Us", path: "/about", icon: RiBookOpenLine },
 ];
+
 
 const Navbar = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);

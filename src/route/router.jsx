@@ -22,6 +22,7 @@ import QuranBookReader from "../pages/QuranBookReader";
 import QuranExplorer from "../pages/QuranExplorer";
 import ZakatCalculator from "../pages/ZakatCalculator";
 import GuideChatWidget from "../components/global/GuideChatWidget";
+import TajweedHome from "../pages/TajweedHome";
 
 // Global Layout Wrapper so GuideChatWidget works on all routes with useNavigate()
 function AppLayout() {
@@ -56,6 +57,7 @@ export const router = createBrowserRouter([
       { path: "/forgot-password", element: <ForgotPassword /> },
       { path: "/zakat", element: <ZakatCalculator /> },
       { path: "/profile", element: <Profile /> },
+      { path: "/tajweed", element: <TajweedHome/>},
     ],
   },
 ]);

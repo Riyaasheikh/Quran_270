@@ -1,7 +1,10 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
-import { resources } from './translations';
+import { resources as baseResources } from "./translations";
+import { mergeResources } from "./translationAdditions";
+
+export const resources = mergeResources(baseResources);
 
 export const RTL_LANGUAGES = ['ar', 'ur', 'fa'];
 

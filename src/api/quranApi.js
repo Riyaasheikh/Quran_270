@@ -143,6 +143,18 @@ export const fetchAvailableTafsirs = async () => {
   return response.data.tafsirs;
 };
 
+export const fetchVerseReciters = async () => {
+  try {
+    const response = await quranApi.get("/resources/recitations", {
+      params: { language: "en" },
+    });
+    return response.data.recitations || [];
+  } catch (error) {
+    console.error("Error fetching verse reciters:", error);
+    return [];
+  }
+};
+
 export const fetchChapterReciters = async () => {
   try {
     const response = await quranApi.get("/resources/chapter_reciters", {
@@ -150,21 +162,24 @@ export const fetchChapterReciters = async () => {
     });
     return response.data.reciters || [];
   } catch (error) {
-    console.error("Error fetching reciters:", error);
+    console.error("Error fetching chapter reciters:", error);
     return [];
   }
 };
 
 /**
- * Fetches verse-by-verse audio files for a chapter and recitation ID.
+ * Fetches verse-by-verse audio files for a chapter and verse recitation ID.
  * Returns normalized items with a playable `url` property.
  */
 export const fetchVerseAudioList = async (recitationId = 7, chapterId) => {
   if (!chapterId) return [];
 
   try {
-    const response = await quranApi.get(`/recitations/${recitationId}/by_chapter/${chapterId}`, {
-      params: { per_page: 300 },
+    const response = await quranApi.get(`/quran/recitations/${recitationId}`, {
+      params: {
+        chapter_number: chapterId,
+        per_page: 300,
+      },
     });
 
     const files = response.data?.audio_files || [];

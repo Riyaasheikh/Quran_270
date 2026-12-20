@@ -1,11 +1,11 @@
 import React, { useEffect, useState, useContext, useRef, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { 
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import {
   RiSettings4Line,
   RiLoader4Line
 } from '@remixicon/react';
-import { 
-  fetchSurahVerses, fetchChapterDetail, fetchChapters, fetchVerseAudioList, fetchVersesByPage, juzList 
+import {
+  fetchSurahVerses, fetchChapterDetail, fetchChapters, fetchVerseAudioList, fetchVersesByPage, juzList
 } from '../api/quranApi';
 import { AuthContext } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -24,6 +24,7 @@ import HadithDrawer from '../components/surah/HadithDrawer';
 import HadithDetailDrawer from '../components/hadith/HadithDetailDrawer';
 import ReciterSelector from '../components/surah/ReciterSelector';
 import QuranLinkerPopup from '../components/surah/QuranLinkerPopup';
+import TajweedMode from '../components/tajweed/TajweedMode';
 
 const JUZ_START_PAGES = [
   1, 22, 42, 62, 82, 102, 121, 142, 162, 182,
@@ -31,9 +32,12 @@ const JUZ_START_PAGES = [
   402, 422, 442, 462, 482, 502, 522, 542, 562, 582,
 ];
 
+const DEFAULT_RECITER = { id: 7, reciter_name: 'Mishary Rashid Alafasy' };
+
 const SurahDetail = () => {
   const { surahId, verseNumber } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useContext(AuthContext);
   const { theme, themes } = useTheme();
   const saveTimeoutRef = useRef(null);
@@ -51,20 +55,22 @@ const SurahDetail = () => {
   const [audioList, setAudioList] = useState([]);
   const [currentAudioIndex, setCurrentAudioIndex] = useState(0);
   const [isAudioOpen, setIsAudioOpen] = useState(false);
-  const [playMode, setPlayMode] = useState('continuous'); 
-  
+  const [playMode, setPlayMode] = useState('continuous');
+
+  // 'verse' | 'mushaf' | 'tajweed'
   const [viewMode, setViewMode] = useState('verse');
+  const [tajweedStartVerse, setTajweedStartVerse] = useState(1);
   const [currentPage, setCurrentPage] = useState(1);
   const [mushafVerses, setMushafVerses] = useState([]);
   const [mushafLoading, setMushafLoading] = useState(false);
-  const [fontScale, setFontScale] = useState('normal'); 
+  const [fontScale, setFontScale] = useState('normal');
   const [juzDrawerOpen, setJuzDrawerOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
 
   const [isTransOpen, setIsTransOpen] = useState(false);
   const [isReciterOpen, setIsReciterOpen] = useState(false);
   const [translation, setTranslation] = useState({ id: "85", name: "M.A.S. Abdel Haleem" });
-  const [selectedReciter, setSelectedReciter] = useState({ id: 7, reciter_name: 'Mishary Rashid Alafasy' });
+  const [selectedReciter, setSelectedReciter] = useState(DEFAULT_RECITER);
   const [userBookmarks, setUserBookmarks] = useState([]);
   const [tafsirVerse, setTafsirVerse] = useState(null);
   const [hadithVerse, setHadithVerse] = useState(null);
@@ -77,6 +83,27 @@ const SurahDetail = () => {
   const activeThemeObj = themes.find((t) => t.id === theme) || themes[0];
 
   /* ------------------------------------------------------------------ */
+  /* Tajweed mode                                                       */
+  /* ------------------------------------------------------------------ */
+
+  const openTajweed = useCallback((verseNum = 1) => {
+    setTajweedStartVerse(Number(verseNum) || 1);
+    setIsAudioOpen(false);
+    setViewMode('tajweed');
+  }, []);
+
+  const closeTajweed = useCallback(() => {
+    setViewMode('verse');
+    if (searchParams.get('tajweed')) setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  // Coming from the "Tajweed Practice" list: /surah/2?tajweed=1
+  useEffect(() => {
+    if (searchParams.get('tajweed')) openTajweed(verseNumber || 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [surahId]);
+
+  /* ------------------------------------------------------------------ */
   /* Data loading                                                       */
   /* ------------------------------------------------------------------ */
 
@@ -87,11 +114,14 @@ const SurahDetail = () => {
       .catch(() => {});
   }, [user]);
 
-  // New surah: forget the previous deep link and reading position
+  // New surah: forget previous deep link, reading position, and stale audio state
   useEffect(() => {
     handledDeepLink.current = null;
     if (verseSettleTimeoutRef.current) clearTimeout(verseSettleTimeoutRef.current);
     setActiveVerseKey(null);
+    setAudioList([]);
+    setCurrentAudioIndex(0);
+    setIsAudioOpen(false);
   }, [surahId]);
 
   useEffect(() => {
@@ -102,24 +132,25 @@ const SurahDetail = () => {
   }, []);
 
   useEffect(() => {
-    if (!surahId || isNaN(surahId)) return;
+    const numericSurahId = Number(surahId);
+    if (!numericSurahId || Number.isNaN(numericSurahId)) return;
     setLoading(true);
-    
+
     Promise.all([
-      fetchSurahVerses(surahId, translation.id),
-      fetchChapterDetail(surahId),
+      fetchSurahVerses(numericSurahId, translation.id),
+      fetchChapterDetail(numericSurahId),
       fetchChapters()
     ]).then(([versesData, infoData, chaptersData]) => {
       setVerses(versesData || []);
       setChapterData(infoData);
       setAllChapters(chaptersData || []);
-      
+
       if (versesData && versesData.length > 0 && versesData[0].page_number) {
         setCurrentPage(versesData[0].page_number);
       }
     })
-    .catch(err => console.error("Error loading Surah detail pipeline:", err))
-    .finally(() => setLoading(false));
+      .catch(err => console.error("Error loading Surah detail pipeline:", err))
+      .finally(() => setLoading(false));
   }, [surahId, translation.id]);
 
   useEffect(() => {
@@ -246,10 +277,23 @@ const SurahDetail = () => {
   /* Audio                                                              */
   /* ------------------------------------------------------------------ */
 
-  const handlePlayAudio = async (startVerseKey = null, reciterOverride = null) => {
+  const handlePlayAudio = useCallback(async (startVerseKey = null, reciterOverride = null) => {
+    const numericSurahId = Number(surahId);
+    if (!numericSurahId || Number.isNaN(numericSurahId)) return;
+
     try {
-      const reciterId = reciterOverride?.id || selectedReciter?.id || 7;
-      const audioData = await fetchVerseAudioList(reciterId, surahId);
+      const candidateId = Number(reciterOverride?.id ?? selectedReciter?.id ?? DEFAULT_RECITER.id);
+      const reciterId = Number.isFinite(candidateId) && candidateId > 0 ? candidateId : DEFAULT_RECITER.id;
+
+      let audioData = await fetchVerseAudioList(reciterId, numericSurahId);
+
+      // Fallback to default Mishary reciter (7) if a selected reciter ID isn't valid for verse recitations
+      if ((!audioData || audioData.length === 0) && reciterId !== DEFAULT_RECITER.id) {
+        audioData = await fetchVerseAudioList(DEFAULT_RECITER.id, numericSurahId);
+        if (audioData?.length > 0) {
+          setSelectedReciter(DEFAULT_RECITER);
+        }
+      }
 
       if (!audioData || audioData.length === 0) {
         console.warn("No audio files returned for this reciter/surah.");
@@ -263,7 +307,7 @@ const SurahDetail = () => {
         setCurrentAudioIndex(idx !== -1 ? idx : 0);
         setPlayMode("single");
       } else {
-        setCurrentAudioIndex(0);
+        setCurrentAudioIndex((prev) => (prev >= 0 && prev < audioData.length ? prev : 0));
         setPlayMode("continuous");
       }
 
@@ -271,7 +315,7 @@ const SurahDetail = () => {
     } catch (e) {
       console.error("Audio stream system interface runtime fault:", e);
     }
-  };
+  }, [surahId, selectedReciter]);
 
   /* ------------------------------------------------------------------ */
   /* Render (all hooks are above this line)                             */
@@ -291,6 +335,11 @@ const SurahDetail = () => {
   const quranSizeClass =
     fontScale === "sm" ? "quran-text-sm" : fontScale === "lg" ? "quran-text-lg" : "";
 
+  const tabClass = (active) =>
+    `px-3.5 py-1.5 rounded-lg text-xs font-bold tracking-wider uppercase transition-all duration-200 cursor-pointer ${
+      active ? 'bg-theme-card theme-text shadow-xs font-extrabold' : 'theme-muted hover:theme-text'
+    }`;
+
   return (
     <div className="theme-page min-h-screen theme-transition flex flex-col justify-between">
       <div>
@@ -299,39 +348,39 @@ const SurahDetail = () => {
         <header className="sticky top-[72px] md:top-[80px] z-30 border-b border-theme bg-theme-overlay backdrop-blur-md px-4 md:px-8 py-3 transition-colors duration-200">
           <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
             <SurahDropDown currentSurah={chapterData} allChapters={allChapters} />
-            
+
             <div className="flex items-center gap-2.5 sm:gap-4">
               <div className="flex p-1 rounded-xl border border-theme bg-theme-soft" role="tablist">
-                <button 
+                <button
                   role="tab"
                   aria-selected={viewMode === 'verse'}
                   onClick={() => setViewMode('verse')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold tracking-wider uppercase transition-all duration-200 cursor-pointer ${
-                    viewMode === 'verse' 
-                      ? 'bg-theme-card theme-text shadow-xs font-extrabold' 
-                      : 'theme-muted hover:theme-text'
-                  }`}
+                  className={tabClass(viewMode === 'verse')}
                 >
                   Verse
                 </button>
-                <button 
+                <button
                   role="tab"
                   aria-selected={viewMode === 'mushaf'}
                   onClick={() => {
                     setViewMode('mushaf');
                     if (verses[0]?.page_number) setCurrentPage(verses[0].page_number);
                   }}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold tracking-wider uppercase transition-all duration-200 cursor-pointer ${
-                    viewMode === 'mushaf' 
-                      ? 'bg-theme-card theme-text shadow-xs font-extrabold' 
-                      : 'theme-muted hover:theme-text'
-                  }`}
+                  className={tabClass(viewMode === 'mushaf')}
                 >
                   Mushaf
                 </button>
+                <button
+                  role="tab"
+                  aria-selected={viewMode === 'tajweed'}
+                  onClick={() => openTajweed(1)}
+                  className={tabClass(viewMode === 'tajweed')}
+                >
+                  Tajweed
+                </button>
               </div>
 
-              <button 
+              <button
                 onClick={() => setIsReciterOpen(true)}
                 className="theme-icon-button theme-icon-button-sm cursor-pointer"
                 title="Select Reciter"
@@ -348,31 +397,32 @@ const SurahDetail = () => {
               linkerOpen ? 'xl:pe-[25rem]' : ''
             }`}
           >
-            <SurahControls 
-              onPlay={() => handlePlayAudio()} 
-              translation={translation} 
-              onOpenTranslation={() => setIsTransOpen(true)} 
+            <SurahControls
+              onPlay={() => handlePlayAudio()}
+              translation={translation}
+              onOpenTranslation={() => setIsTransOpen(true)}
             />
 
             <SurahIntro chapter={chapterData} />
 
             <div className="reading-column px-4 md:px-6 pb-24 space-y-4">
               {verses.map(v => (
-                <div 
-                  key={v.id || v.verse_key} 
-                  id={`verse-${v.verse_number}`} 
-                  data-verse-number={v.verse_number} 
+                <div
+                  key={v.id || v.verse_key}
+                  id={`verse-${v.verse_number}`}
+                  data-verse-number={v.verse_number}
                   className="verse-card ayah group"
                 >
-                  <VerseCard 
-                    verse={v} 
+                  <VerseCard
+                    verse={v}
                     translationId={translation.id}
                     isBookmarked={userBookmarks.includes(v.verse_key)}
-                    onPlay={() => handlePlayAudio(v.verse_key)} 
+                    onPlay={() => handlePlayAudio(v.verse_key)}
                     onTafsir={setTafsirVerse}
                     onHadith={setHadithVerse}
+                    onTajweed={() => openTajweed(v.verse_number)}
                     onBookmarkToggle={(added) => {
-                      setUserBookmarks(prev => 
+                      setUserBookmarks(prev =>
                         added ? [...prev, v.verse_key] : prev.filter(k => k !== v.verse_key)
                       );
                     }}
@@ -381,7 +431,7 @@ const SurahDetail = () => {
               ))}
             </div>
           </main>
-        ) : (
+        ) : viewMode === 'mushaf' ? (
           <div className="theme-page py-6 px-4 sm:px-6 flex flex-col items-center">
             <div className="theme-glass w-full max-w-5xl flex flex-wrap items-center justify-between gap-3 mb-5 px-4 sm:px-6 py-3 rounded-full sticky top-24 z-20">
               <div className="flex items-center gap-2 sm:gap-3">
@@ -543,6 +593,14 @@ const SurahDetail = () => {
               </div>
             </main>
           </div>
+        ) : (
+          <TajweedMode
+            key={chapterData.id}
+            chapter={chapterData}
+            initialVerse={tajweedStartVerse}
+            reciterId={selectedReciter?.id || 7}
+            onClose={closeTajweed}
+          />
         )}
       </div>
 
@@ -556,12 +614,12 @@ const SurahDetail = () => {
         />
       )}
 
-      {isAudioOpen && (
-        <AudioPlayer 
+      {isAudioOpen && audioList.length > 0 && (
+        <AudioPlayer
           playlist={audioList}
           currentIndex={currentAudioIndex}
           surahName={chapterData.name_simple}
-          reciterName={selectedReciter.reciter_name || selectedReciter.name}
+          reciterName={selectedReciter?.reciter_name || selectedReciter?.name || DEFAULT_RECITER.reciter_name}
           isSingleVerseMode={playMode === 'single'}
           onClose={() => setIsAudioOpen(false)}
           onChangeReciter={() => setIsReciterOpen(true)}
@@ -572,23 +630,24 @@ const SurahDetail = () => {
 
       {isReciterOpen && (
         <ReciterSelector
-          selectedId={selectedReciter.id}
+          selectedId={selectedReciter?.id}
           onSelect={(rec) => {
-            setSelectedReciter(rec);
+            const nextReciter = rec || DEFAULT_RECITER;
+            setSelectedReciter(nextReciter);
             setIsReciterOpen(false);
             if (isAudioOpen) {
               const activeKey =
                 playMode === "single" ? audioList[currentAudioIndex]?.verse_key : null;
-              handlePlayAudio(activeKey, rec);
+              handlePlayAudio(activeKey, nextReciter);
             }
           }}
           onClose={() => setIsReciterOpen(false)}
         />
       )}
 
-      <TranslationManager 
-        isOpen={isTransOpen} 
-        onClose={() => setIsTransOpen(false)} 
+      <TranslationManager
+        isOpen={isTransOpen}
+        onClose={() => setIsTransOpen(false)}
         selectedId={translation.id}
         onSelect={(t) => setTranslation({ id: t.id.toString(), name: t.author_name })}
       />

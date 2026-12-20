@@ -12,6 +12,10 @@ import {
 import { askGuideAgent } from "../../api/guideApi";
 import { useTheme } from "../../context/ThemeContext";
 
+// true  = reference chips open the verse inside your app (/surah/:id?ayah=N)
+// false = reference chips open the verse on quran.com in a new tab
+const OPEN_REFS_IN_APP = true;
+
 const QUICK_PROMPTS = [
   "Where is the story of Prophet Yusuf?",
   "What is a Hadith about patience?",
@@ -24,6 +28,7 @@ const INITIAL_MESSAGE = {
   text: "Assalamu Alaikum! Ask me any Islamic question, search for a Prophet story or Hadith topic, or tell me where you want to go on this site.",
   navigation: null,
   citations: [],
+  citationLinks: [],
 };
 
 export default function GuideChatWidget() {
@@ -62,6 +67,14 @@ export default function GuideChatWidget() {
     setInput("");
   };
 
+  const handleCitationClick = (link) => {
+    if (OPEN_REFS_IN_APP && link.path) {
+      navigate(link.path);
+    } else if (link.url) {
+      window.open(link.url, "_blank", "noopener,noreferrer");
+    }
+  };
+
   const handleSend = async (overrideText) => {
     const text = (overrideText ?? input).trim();
     if (!text || loading) return;
@@ -88,11 +101,19 @@ export default function GuideChatWidget() {
         localStorage.setItem("guide_session_id", data.session_id);
       }
 
+      const citations = Array.isArray(data.citations) ? data.citations : [];
+
+      // Prefer server-built links; fall back to plain (non-clickable) chips.
+      const citationLinks = Array.isArray(data.citation_links)
+        ? data.citation_links
+        : citations.map((label) => ({ label, path: "", url: "" }));
+
       const assistantMsg = {
         role: "assistant",
         text: data.reply,
         navigation: data.navigation?.has_route ? data.navigation : null,
-        citations: Array.isArray(data.citations) ? data.citations : [],
+        citations,
+        citationLinks,
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
@@ -115,6 +136,7 @@ export default function GuideChatWidget() {
           text: "Sorry, I could not connect to The Guide right now. Please ensure the backend server is running.",
           navigation: null,
           citations: [],
+          citationLinks: [],
         },
       ]);
     } finally {
@@ -128,6 +150,21 @@ export default function GuideChatWidget() {
       handleSend();
     }
   };
+
+  // Lets other parts of the site open the chat (optionally with a prompt)
+  useEffect(() => {
+    const handleOpenGuide = (event) => {
+      setIsOpen(true);
+      const prompt = event?.detail?.prompt;
+      if (prompt) {
+        setTimeout(() => handleSend(prompt), 120);
+      }
+    };
+
+    window.addEventListener("open-guide-chat", handleOpenGuide);
+    return () => window.removeEventListener("open-guide-chat", handleOpenGuide);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, autoNavigate, messages]);
 
   return (
     <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-[90] flex flex-col items-end theme-transition">
@@ -259,17 +296,35 @@ export default function GuideChatWidget() {
                   >
                     {msg.text}
 
-                    {/* Citations */}
-                    {msg.citations?.length > 0 && (
+                    {/* Citations (clickable when a link could be built) */}
+                    {msg.citationLinks?.length > 0 && (
                       <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-theme/60 pt-2">
-                        {msg.citations.map((cite, cIdx) => (
-                          <span
-                            key={cIdx}
-                            className="theme-badge theme-badge-gold !text-[10px] !px-2 !py-0.5"
-                          >
-                            {cite}
-                          </span>
-                        ))}
+                        {msg.citationLinks.map((cite, cIdx) => {
+                          const linkable = Boolean(cite.path || cite.url);
+
+                          return linkable ? (
+                            <button
+                              key={cIdx}
+                              type="button"
+                              onClick={() => handleCitationClick(cite)}
+                              title={
+                                OPEN_REFS_IN_APP
+                                  ? "Open this verse"
+                                  : "Open this verse on quran.com"
+                              }
+                              className="theme-badge theme-badge-gold !text-[10px] !px-2 !py-0.5 cursor-pointer hover:opacity-80 transition"
+                            >
+                              {cite.label}
+                            </button>
+                          ) : (
+                            <span
+                              key={cIdx}
+                              className="theme-badge theme-badge-gold !text-[10px] !px-2 !py-0.5"
+                            >
+                              {cite.label}
+                            </span>
+                          );
+                        })}
                       </div>
                     )}
 
