@@ -47,10 +47,11 @@ class GuideController extends Controller
         ]);
 
         return response()->json([
-            'session_id' => $sessionId,
-            'reply'      => $result['answer'],
-            'navigation' => $result['navigation'],
-            'citations'  => $result['citations'] ?? [],
+            'session_id'     => $sessionId,
+            'reply'          => $result['answer'],
+            'navigation'     => $result['navigation'],
+            'citations'      => $result['citations'] ?? [],
+            'citation_links' => $result['citation_links'] ?? [],
         ]);
     }
 }

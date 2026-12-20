@@ -2,11 +2,27 @@
 
 namespace App\Services\GuideAgent;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 class GuideAgentService
 {
+    /**
+     * Gemini 3.x models think by default, which can mean a very slow first byte.
+     * "low" keeps chat answers fast. (Gemini 2.5 Flash uses thinkingBudget = 0 instead.)
+     */
+    protected string $thinkingLevel = 'low';
+
+    /** Max seconds for the whole request across all models/retries. */
+    protected int $totalBudgetSeconds = 45;
+
+    /** Max seconds for a single HTTP call to Gemini. */
+    protected int $perRequestTimeoutSeconds = 15;
+
+    /** How long identical first-turn questions are cached. */
+    protected int $cacheMinutes = 60;
+
     /**
      * Site routes available for React Router navigation.
      */
@@ -27,6 +43,11 @@ class GuideAgentService
             'description' => 'Explore Prophets stories, Thematic Explorer, and Quran cross-references.',
         ],
         [
+            'path'        => '/tajweed',
+            'title'       => 'Tajweed Practice',
+            'description' => 'Interactive Quran pronunciation, articulation points, and Tajweed recitation practice.',
+        ],
+        [
             'path'        => '/surah/12',
             'title'       => 'Surah Yusuf (Story of Prophet Yusuf)',
             'description' => 'Read Surah Yusuf (Chapter 12) with translation, audio recitation, and verse links.',
@@ -44,7 +65,7 @@ class GuideAgentService
         [
             'path'        => '/mosques',
             'title'       => 'Mosque Finder',
-            'description' => 'Find nearby mosques, distances, and mosque facilities.',
+            'description' => 'Find nearby mosques, Qibla direction, distances, and mosque facilities.',
         ],
         [
             'path'        => '/zakat',
@@ -75,14 +96,171 @@ class GuideAgentService
 
     public function ask(string $message, array $history = [], string $dbContext = ''): array
     {
-        $apiKey       = config('services.gemini.api_key');
-        $primaryModel = config('services.gemini.model', 'gemini-3.8-flash');
+        $apiKey = config('services.gemini.api_key');
 
         if (empty($apiKey)) {
             return $this->fallbackResponse('Gemini API key is not configured on the server.');
         }
 
-        $routesJson = json_encode($this->siteRoutes, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        // Cache first-turn questions (same question + same DB context = same answer).
+        $cacheKey = empty($history)
+            ? 'guide:' . md5(mb_strtolower(trim($message)) . '|' . md5($dbContext))
+            : null;
+
+        if ($cacheKey) {
+            $hit = Cache::get($cacheKey);
+            if (is_array($hit)) {
+                return $hit;
+            }
+        }
+
+        // Headroom above our own budget so we always return JSON before PHP kills the request.
+        @set_time_limit($this->totalBudgetSeconds + 15);
+
+        $deadline = microtime(true) + $this->totalBudgetSeconds;
+        $payload  = $this->buildPayload($message, $history, $dbContext);
+
+        foreach ($this->candidateModels() as $model) {
+            // Up to 2 tries per model, only retrying on 429/500/503.
+            for ($try = 1; $try <= 2; $try++) {
+                $remaining = $deadline - microtime(true);
+                if ($remaining < 4) {
+                    break 2; // out of time budget
+                }
+
+                $timeout = (int) max(1, min($this->perRequestTimeoutSeconds, floor($remaining)));
+
+                [$status, $data] = $this->callModel($apiKey, $model, $payload, $timeout);
+
+                if ($status === 'ok') {
+                    if ($cacheKey) {
+                        Cache::put($cacheKey, $data, now()->addMinutes($this->cacheMinutes));
+                    }
+
+                    return $data;
+                }
+
+                if ($status === 'retry') {
+                    usleep(500 * 1000);
+                    continue; // retry the same model once
+                }
+
+                if ($status === 'fatal') {
+                    break 2; // auth errors etc. will not fix themselves
+                }
+
+                continue 2; // 'next': move on to the next model
+            }
+        }
+
+        // Never leave the user with nothing: route them locally by keyword.
+        return $this->localFallback($message);
+    }
+
+    /**
+     * Primary model first, then the comma-separated fallbacks from config.
+     */
+    protected function candidateModels(): array
+    {
+        $primary   = (string) config('services.gemini.model', 'gemini-2.5-flash');
+        $fallbacks = array_map('trim', explode(',', (string) config('services.gemini.fallback', '')));
+
+        return array_values(array_unique(array_filter([$primary, ...$fallbacks])));
+    }
+
+    /**
+     * Make one Gemini call.
+     *
+     * @return array{0:string,1:?array} status is one of: ok | retry | next | fatal
+     */
+    protected function callModel(string $apiKey, string $model, array $payload, int $timeout): array
+    {
+        $started = microtime(true);
+
+        try {
+            $url = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent";
+
+            $response = Http::withHeaders(['x-goog-api-key' => $apiKey])
+                ->withOptions(['force_ip_resolve' => 'v4']) // avoids stalled IPv6 routes
+                ->connectTimeout(5)
+                ->timeout($timeout)
+                ->post($url, $this->payloadForModel($payload, $model));
+
+            $elapsedMs = (int) round((microtime(true) - $started) * 1000);
+
+            if ($response->successful()) {
+                $json    = $response->json();
+                $rawText = $this->extractText($json);
+                $parsed  = json_decode($rawText, true);
+
+                if (is_array($parsed) && trim((string) ($parsed['answer'] ?? '')) !== '') {
+                    Log::info("Gemini Guide OK ({$model}) in {$elapsedMs}ms");
+
+                    return ['ok', $this->normalizeResponse($parsed)];
+                }
+
+                Log::warning("Gemini Guide model {$model} returned unusable output ({$elapsedMs}ms)", [
+                    'finishReason' => data_get($json, 'candidates.0.finishReason'),
+                    'blockReason'  => data_get($json, 'promptFeedback.blockReason'),
+                    'raw'          => mb_substr($rawText, 0, 500),
+                ]);
+
+                return ['next', null];
+            }
+
+            $status = $response->status();
+            Log::warning("Gemini Guide model {$model} returned {$status} ({$elapsedMs}ms)", [
+                'body' => mb_substr($response->body(), 0, 1000),
+            ]);
+
+            // Bad model ID (404) or rejected payload (400): try the next model.
+            if (in_array($status, [400, 404], true)) {
+                return ['next', null];
+            }
+
+            // Transient: retry the same model once.
+            if (in_array($status, [429, 500, 503], true)) {
+                return ['retry', null];
+            }
+
+            // 401/403 and anything else will not fix themselves.
+            return ['fatal', null];
+        } catch (\Throwable $e) {
+            $elapsedMs = (int) round((microtime(true) - $started) * 1000);
+            Log::error("Gemini Guide Exception ({$model}, {$elapsedMs}ms): " . $e->getMessage());
+
+            // Timeouts/connection errors: retrying the same model rarely helps.
+            return ['next', null];
+        }
+    }
+
+    /**
+     * Add model-specific settings. Unsupported thinking settings cause a 400,
+     * so they are only added for the model families that accept them.
+     */
+    protected function payloadForModel(array $payload, string $model): array
+    {
+        if (str_starts_with($model, 'gemini-3')) {
+            $payload['generationConfig']['thinkingConfig'] = [
+                'thinkingLevel' => $this->thinkingLevel,
+            ];
+        } elseif (str_starts_with($model, 'gemini-2.5-flash')) {
+            // Turn thinking off: the biggest latency win for simple Q&A.
+            // (gemini-2.5-pro cannot disable thinking, so it is excluded here.)
+            $payload['generationConfig']['thinkingConfig'] = [
+                'thinkingBudget' => 0,
+            ];
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Build the full Gemini request payload.
+     */
+    protected function buildPayload(string $message, array $history, string $dbContext): array
+    {
+        $routesJson     = json_encode($this->siteRoutes, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         $cleanDbContext = trim($dbContext) !== '' ? $dbContext : 'No specific database records matched.';
 
         $systemInstruction = <<<PROMPT
@@ -90,11 +268,12 @@ You are "The Guide", an empathetic, knowledgeable Islamic Q&A assistant and Webs
 
 Your responsibilities:
 1. Answer Islamic questions accurately, respectfully, and concisely using authentic Quranic verses and Hadith references when applicable. Never fabricate Hadith numbers, Quran verse numbers, or citations.
-2. Act as a smart Website Navigator: whenever the user asks where to find a feature, prophet story, prayer times, zakat calculator, hadith topic, or mosque finder on this website, select the single best matching `path` from AVAILABLE SITE ROUTES below (for example: `/surah/12` or `/quran-explorer` for Prophet Yusuf, `/mosques` for mosques, `/prayer-times` for prayer times, `/zakat` for zakat, `/hadith` for hadith).
-   - Set `navigation.has_route` to `true` when a route in AVAILABLE SITE ROUTES matches or helps the user.
-   - Set `navigation.auto_navigate` to `true` ONLY when the user asks where to go, wants to open/find a page/feature/story on the site, or asks a navigation-intent question. Otherwise set `navigation.auto_navigate` to `false`.
-   - Never invent a `path` that is not in AVAILABLE SITE ROUTES.
+2. Act as a smart Website Navigator: whenever the user asks where to find a feature, prophet story, tajweed practice, prayer times, zakat calculator, hadith topic, or mosque finder on this website, select the single best matching `path` from AVAILABLE SITE ROUTES below (for example: `/surah/12` or `/quran-explorer` for Prophet Yusuf, `/tajweed` for Tajweed Practice, `/mosques` for mosques/Qibla, `/prayer-times` for prayer times, `/zakat` for zakat, `/hadith` for hadith).
+  - Set `navigation.has_route` to `true` when a route in AVAILABLE SITE ROUTES matches or helps the user.
+  - Set `navigation.auto_navigate` to `true` ONLY when the user asks where to go, wants to open/find a page/feature/story on the site, or asks a navigation-intent question. Otherwise set `navigation.auto_navigate` to `false`.
+  - Never invent a `path` that is not in AVAILABLE SITE ROUTES.
 3. Ground your answer in DATABASE CONTEXT below whenever relevant records exist, and include relevant verse/story/reference labels in `citations`.
+4. Format every Quran citation exactly as "Surah <Name> <surah number>:<ayah or ayah range>", for example "Surah Al-Baqarah 2:50" or "Surah Ash-Shu'ara 26:61-66". Always include the numeric surah:ayah so it can be linked.
 
 AVAILABLE SITE ROUTES:
 {$routesJson}
@@ -121,14 +300,14 @@ PROMPT;
             'parts' => [['text' => $message]],
         ];
 
-        $payload = [
+        return [
             'system_instruction' => [
                 'parts' => [['text' => $systemInstruction]],
             ],
             'contents' => $contents,
             'generationConfig' => [
                 'temperature'      => 0.35,
-                'maxOutputTokens'  => 900,
+                'maxOutputTokens'  => 4096,
                 'responseMimeType' => 'application/json',
                 'responseSchema'   => [
                     'type'       => 'OBJECT',
@@ -156,52 +335,28 @@ PROMPT;
                 ],
             ],
         ];
+    }
 
-        $attempts = [
-            ['model' => $primaryModel, 'delay_ms' => 0],
-            ['model' => $primaryModel, 'delay_ms' => 1200],
-            ['model' => 'gemini-3.5-flash-lite', 'delay_ms' => 400],
-        ];
+    /**
+     * Join all non-thinking text parts from a Gemini response.
+     */
+    protected function extractText(?array $json): string
+    {
+        $parts = data_get($json, 'candidates.0.content.parts', []);
 
-        foreach ($attempts as $attempt) {
-            if ($attempt['delay_ms'] > 0) {
-                usleep($attempt['delay_ms'] * 1000);
-            }
-
-            $model = $attempt['model'];
-
-            try {
-                $url      = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}";
-                $response = Http::timeout(25)->post($url, $payload);
-
-                if ($response->successful()) {
-                    $rawText = data_get($response->json(), 'candidates.0.content.parts.0.text', '');
-                    $parsed  = json_decode($rawText, true);
-
-                    if (is_array($parsed) && !empty(trim((string) ($parsed['answer'] ?? '')))) {
-                        return $this->normalizeResponse($parsed);
-                    }
-
-                    Log::warning("Gemini Guide model {$model} returned empty or non-JSON text", [
-                        'raw' => $rawText,
-                    ]);
-                    continue;
-                }
-
-                $status = $response->status();
-                Log::warning("Gemini Guide model {$model} returned {$status}", [
-                    'body' => $response->body(),
-                ]);
-
-                if (!in_array($status, [404, 429, 500, 503], true)) {
-                    break;
-                }
-            } catch (\Throwable $e) {
-                Log::error("Gemini Guide Exception ({$model}): " . $e->getMessage());
-            }
+        if (!is_array($parts)) {
+            return '';
         }
 
-        return $this->fallbackResponse('The AI service is temporarily busy. Please try again in a few seconds.');
+        $text = '';
+        foreach ($parts as $part) {
+            if (!empty($part['thought'])) {
+                continue;
+            }
+            $text .= (string) ($part['text'] ?? '');
+        }
+
+        return $text;
     }
 
     protected function normalizeResponse(array $parsed): array
@@ -230,6 +385,8 @@ PROMPT;
             }
         }
 
+        $citations = array_values(array_unique($citations));
+
         return [
             'answer' => trim((string) $parsed['answer']),
             'navigation' => [
@@ -238,8 +395,96 @@ PROMPT;
                 'path'          => $hasRoute ? $validPath : '',
                 'label'         => $hasRoute ? $label : '',
             ],
-            'citations' => array_values(array_unique($citations)),
+            'citations'      => $citations,
+            'citation_links' => $this->buildCitationLinks($citations),
         ];
+    }
+
+    /**
+     * Turn citation labels into links.
+     *
+     * Links are built by parsing the surah:ayah numbers out of the label,
+     * never taken from the model, so a made-up URL cannot get through.
+     * Hadith and unparseable labels come back with empty path/url (plain chip).
+     */
+    protected function buildCitationLinks(array $citations): array
+    {
+        $links = [];
+
+        foreach ($citations as $label) {
+            $link = ['label' => $label, 'path' => '', 'url' => ''];
+
+            $looksLikeHadith = (bool) preg_match(
+                '/hadith|bukhari|muslim|tirmidhi|abu\s*dawud|nasa.?i|ibn\s*majah|malik|ahmad|riyad|nawawi|mishkat/i',
+                $label
+            );
+            $looksLikeQuran = (bool) preg_match('/surah|sura\b|quran|qur.an|ayah|ayat|verse/i', $label);
+
+            if (
+                ($looksLikeQuran || !$looksLikeHadith) &&
+                preg_match('/(\d{1,3})\s*:\s*(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?/u', $label, $m)
+            ) {
+                $surah = (int) $m[1];
+                $start = (int) $m[2];
+                $end   = isset($m[3]) ? (int) $m[3] : $start;
+
+                // 114 surahs; the longest (Al-Baqarah) has 286 ayat
+                if ($surah >= 1 && $surah <= 114 && $start >= 1 && $end >= $start && $end <= 286) {
+                    $link['path'] = "/surah/{$surah}?ayah={$start}";
+                    $link['url']  = "https://quran.com/{$surah}/{$start}" . ($end > $start ? "-{$end}" : '');
+                }
+            }
+
+            $links[] = $link;
+        }
+
+        return $links;
+    }
+
+    /**
+     * Used when every model fails: match the message to a site route by keyword,
+     * so the user still gets somewhere useful instead of an error.
+     */
+    protected function localFallback(string $message): array
+    {
+        // Order matters: more specific routes come before generic ones.
+        $aliases = [
+            '/surah/12'       => ['yusuf', 'yousuf', 'joseph'],
+            '/tajweed'        => ['tajweed', 'tajwid', 'pronunciation', 'recitation'],
+            '/hadith'         => ['hadith', 'hadees', 'sunnah', 'bukhari', 'muslim'],
+            '/prayer-times'   => ['prayer', 'salah', 'salat', 'namaz', 'fajr', 'dhuhr', 'asr', 'maghrib', 'isha'],
+            '/mosques'        => ['mosque', 'masjid', 'qibla', 'kaaba'],
+            '/zakat'          => ['zakat', 'zakah'],
+            '/supplications'  => ['dua', 'duas', 'supplication', 'dhikr', 'azkar'],
+            '/fasting'        => ['fasting', 'roza', 'suhoor', 'iftar', 'ramadan', 'sehri'],
+            '/quran-explorer' => ['prophet', 'prophets', 'story', 'stories', 'theme', 'thematic'],
+            '/bookmarks'      => ['bookmark', 'bookmarks', 'saved'],
+            '/quran'          => ['quran', 'read'],
+            '/search'         => ['search', 'find'],
+        ];
+
+        $text   = mb_strtolower($message);
+        $titles = array_column($this->siteRoutes, 'title', 'path');
+
+        foreach ($aliases as $path => $words) {
+            foreach ($words as $word) {
+                if (preg_match('/\b' . preg_quote($word, '/') . '/u', $text)) {
+                    return [
+                        'answer' => 'The AI assistant is a bit slow right now, but this page should help with that.',
+                        'navigation' => [
+                            'has_route'     => true,
+                            'auto_navigate' => false,
+                            'path'          => $path,
+                            'label'         => $titles[$path] ?? $path,
+                        ],
+                        'citations'      => [],
+                        'citation_links' => [],
+                    ];
+                }
+            }
+        }
+
+        return $this->fallbackResponse('The AI service is temporarily busy. Please try again in a few seconds.');
     }
 
     protected function fallbackResponse(string $message): array
@@ -252,7 +497,8 @@ PROMPT;
                 'path'          => '',
                 'label'         => '',
             ],
-            'citations' => [],
+            'citations'      => [],
+            'citation_links' => [],
         ];
     }
 }
